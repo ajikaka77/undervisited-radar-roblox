@@ -66,14 +66,31 @@ def slope(values, x0=0):
     return num / den if den else 0.0
 
 
+def daily_counts(g):
+    """Return non-negative, finite daily counts; malformed entries become 0."""
+    if not isinstance(g, dict):
+        return []
+    raw = g.get("daily_visits", [])
+    if not isinstance(raw, list):
+        return []
+    counts = []
+    for x in raw:
+        try:
+            x = float(x)
+        except (TypeError, ValueError):
+            x = 0.0
+        counts.append(x if math.isfinite(x) and x > 0 else 0.0)
+    return counts
+
+
 def daily_length(games):
-    return max((len(g.get("daily_visits", [])) for g in games), default=0)
+    return max((len(daily_counts(g)) for g in games), default=0)
 
 
 def platform_sums(games, n):
     sums = [0.0] * n
     for g in games:
-        dv = g.get("daily_visits", [])
+        dv = daily_counts(g)
         for i in range(min(n, len(dv))):
             sums[i] += dv[i]
     return sums
@@ -100,14 +117,23 @@ def platform_ratio(games):
     return last3 / max(first3, 1e-9)
 
 
+def safe_number(value, default=0.0):
+    """Coerce a JSON scalar to a finite float, or return the default."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
+
+
 def features(g, pr, pn):
-    raw = g.get("daily_visits", [])
+    raw = daily_counts(g)
     dv = [raw[i] / pn[i] for i in range(min(len(raw), len(pn)))]
     if not dv:
         dv = [0.0]
-    visits = g.get("visits", 0)
-    favorites = g.get("favorites", 0)
-    session = g.get("avg_session_min", 0.0)
+    visits = safe_number(g.get("visits", 0))
+    favorites = safe_number(g.get("favorites", 0))
+    session = safe_number(g.get("avg_session_min", 0.0))
 
     active_days = sum(1 for x in raw if x > 0)
     last3_active = [x for x in raw[-3:] if x > 0]

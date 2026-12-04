@@ -207,11 +207,12 @@ def rank_board(snapshot):
         gid = g.get("id")
         if not isinstance(gid, str):
             continue
-        visits = g.get("visits", 0)
-        try:
-            visits = float(visits)
-        except (TypeError, ValueError):
-            visits = 0.0
+        raw_visits = g.get("visits", 0)
+        # A NaN total would slip past the `< 25000` test, so reject non-finite
+        # totals outright; malformed/missing totals safely fall back to zero.
+        if isinstance(raw_visits, float) and not math.isfinite(raw_visits):
+            continue
+        visits = safe_number(raw_visits, default=0.0)
         if visits >= 25000:  # eligibility is strictly under 25,000 visits
             continue
         f = features(g, pr, pn)
@@ -220,7 +221,22 @@ def rank_board(snapshot):
             z += W[i] * ((f[i] - MU[i]) / SD[i])
         scored.append((z, gid))
     scored.sort(key=lambda item: (-item[0], item[1]))
-    return [gid for _, gid in scored[:week_pick_count(pr)]]
+    # Keep the best-scoring entry per id so a duplicated game record can never
+    # produce duplicate picks (which the checker rejects).  A quiet week still
+    # asks for zero picks, so return early rather than emitting the first game.
+    limit = week_pick_count(pr)
+    if limit <= 0:
+        return []
+    picks = []
+    seen = set()
+    for _, gid in scored:
+        if gid in seen:
+            continue
+        seen.add(gid)
+        picks.append(gid)
+        if len(picks) >= limit:
+            break
+    return picks
 
 
 def main():

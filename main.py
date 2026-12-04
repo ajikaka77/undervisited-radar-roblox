@@ -8,11 +8,12 @@ empty list is written when the week shows no breakout signature.
 
 The scorer is a logistic regression over 25 engineered features.  Its
 weights, means and scales live in model.json beside this file.  Every feature
-is standardized as (x - mu) / sd before the dot product with W.  The number
-of picks follows the platform-wide drift: quiet weeks get none, stronger
-weeks get 3, 6 or 10.
+is standardized as (x - mu) / sd before the dot product with W (sd <= 0 is
+treated as 1.0 to avoid division by zero).  The number of picks follows the
+platform-wide drift: quiet weeks get none, stronger weeks get 3, 6 or 10.
 
-Deterministic, stdlib only, no network, no randomness.
+Deterministic, stdlib only, no network, no randomness.  Handles malformed
+snapshots defensively (missing fields, empty daily_visits, non-dict games).
 """
 import json
 import math
@@ -26,12 +27,14 @@ FEATURE_COUNT = 25
 def load_model():
     with open(MODEL_PATH, "r", encoding="utf-8") as fh:
         model = json.load(fh)
-    w = model["W"]
-    mu = model["mu"]
-    sd = model["sd"]
+    w = model.get("W", [])
+    mu = model.get("mu", [])
+    sd = model.get("sd", [])
     if not (len(w) == len(mu) == len(sd) == FEATURE_COUNT):
         raise ValueError("model.json must hold 25 weights, means and scales")
-    return w, mu, sd
+    # Guard against zero/invalid scales to keep scoring numerically safe.
+    sd = [1.0 if not isinstance(s, (int, float)) or s <= 0 else float(s) for s in sd]
+    return [float(x) for x in w], [float(x) for x in mu], sd
 
 
 W, MU, SD = load_model()
@@ -166,21 +169,31 @@ def week_pick_count(pr):
 
 
 def rank_board(snapshot):
-    games = snapshot.get("games") or []
-    if not games:
+    games = snapshot.get("games") if isinstance(snapshot, dict) else None
+    if not isinstance(games, list) or not games:
         return []
     pr = platform_ratio(games)
     pn = platform_norm(games)
     scored = []
     for g in games:
-        if g.get("visits", 0) >= 25000:
+        if not isinstance(g, dict):
+            continue
+        gid = g.get("id")
+        if not isinstance(gid, str):
+            continue
+        visits = g.get("visits", 0)
+        try:
+            visits = float(visits)
+        except (TypeError, ValueError):
+            visits = 0.0
+        if visits >= 25000:  # eligibility is strictly under 25,000 visits
             continue
         f = features(g, pr, pn)
         z = W[0]
         for i in range(1, FEATURE_COUNT):
             z += W[i] * ((f[i] - MU[i]) / SD[i])
-        scored.append((z, g.get("id")))
-    scored.sort(reverse=True)
+        scored.append((z, gid))
+    scored.sort(key=lambda item: (-item[0], item[1]))
     return [gid for _, gid in scored[:week_pick_count(pr)]]
 
 
